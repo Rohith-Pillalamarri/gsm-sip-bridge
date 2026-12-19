@@ -839,12 +839,18 @@
   var SMS_TABS = [["all", "All"], ["received", "Received"], ["sent", "Sent"]];
 
   function smsCountTile(label) {
-    var value = el("div", { class: "big", text: "—" });
+    var todayVal = el("div", { class: "big", text: "—" });
+    var weekVal = el("div", { class: "big", text: "—" });
     var note = el("div", { class: "split", text: "All lines" });
     return {
       node: el("div", { class: "panel tile" },
-        el("div", { class: "k muted small", text: label }), value, note),
-      value: value,
+        el("div", { class: "k muted small", text: label }),
+        el("div", { class: "sub-counts" },
+          el("div", { class: "sub-count" }, el("span", { class: "sub-k", text: "Today" }), todayVal),
+          el("div", { class: "sub-count" }, el("span", { class: "sub-k", text: "Week" }), weekVal)),
+        note),
+      todayVal: todayVal,
+      weekVal: weekVal,
       note: note
     };
   }
@@ -907,31 +913,53 @@
       search.addEventListener("input", debounce(function () { state.page = 1; load(); }, 300));
 
       container.appendChild(el("h1", { text: "SMS" }));
-      container.appendChild(summary);
+      var compose = el("div", { class: "panel compose" });
+      container.appendChild(el("div", { class: "sms-top" },
+        el("div", { class: "sms-summary-col" }, summary),
+        el("div", { class: "sms-compose-col" }, compose)));
       container.appendChild(tabs);
       container.appendChild(el("div", { class: "filters" }, line, search));
       container.appendChild(results);
-      container.appendChild(el("h2", { text: "Send SMS" }));
-      var compose = el("div", { class: "panel compose" });
-      container.appendChild(compose);
 
       var countSeq = 0;
+      function countWindows(answer, field) {
+        var midnight = new Date();
+        midnight.setHours(0, 0, 0, 0);
+        var todayStart = midnight.getTime();
+        var weekStart = Date.now() - 7 * 86400 * 1000;
+        var todayCount = 0;
+        var weekCount = 0;
+        (answer.items || []).forEach(function (item) {
+          var t = Date.parse(item[field]);
+          if (isNaN(t)) return;
+          if (t >= todayStart) todayCount += 1;
+          if (t >= weekStart) weekCount += 1;
+        });
+        var more = answer.total > (answer.items ? answer.items.length : 0) ? "+" : "";
+        return { today: todayCount + more, week: weekCount + more };
+      }
       function loadCounts() {
         var mine = ++countSeq;
         var scope = line.value || "All lines";
         receivedTile.note.textContent = scope;
         sentTile.note.textContent = scope;
         Promise.all([
-          api("/api/sms" + query({ line: line.value, per_page: 1 })),
-          api("/api/sms/outbox" + query({ line: line.value, per_page: 1 }))
+          api("/api/sms" + query({ line: line.value, per_page: 200 })),
+          api("/api/sms/outbox" + query({ line: line.value, per_page: 200 }))
         ]).then(function (answers) {
           if (mine !== countSeq) return;
-          receivedTile.value.textContent = String(answers[0].total);
-          sentTile.value.textContent = String(answers[1].total);
+          var r = countWindows(answers[0], "received_at");
+          var s = countWindows(answers[1], "created_at");
+          receivedTile.todayVal.textContent = r.today;
+          receivedTile.weekVal.textContent = r.week;
+          sentTile.todayVal.textContent = s.today;
+          sentTile.weekVal.textContent = s.week;
         }).catch(function () {
           if (mine !== countSeq) return;
-          receivedTile.value.textContent = "—";
-          sentTile.value.textContent = "—";
+          receivedTile.todayVal.textContent = "—";
+          receivedTile.weekVal.textContent = "—";
+          sentTile.todayVal.textContent = "—";
+          sentTile.weekVal.textContent = "—";
         });
       }
 
@@ -1105,24 +1133,20 @@
         rows.push({ line: line, call: null });
       }
     });
-    var box = el("div");
+    var box = el("div", { class: "live-calls" });
     if (!rows.length) {
       box.appendChild(el("div", { class: "muted small", text: "No calls in progress." }));
       return box;
     }
-    var tbody = el("tbody");
     rows.forEach(function (r) {
       var c = r.call;
-      tbody.appendChild(el("tr", null,
-        el("td", { text: r.line.id }),
-        el("td", { text: c ? c.direction + (c.held ? " · held" : "") : "—" }),
-        el("td", { text: c ? c.remote : "details unavailable" }),
-        el("td", { text: c ? fmtDuration(Date.now() / 1000 - c.started_at_unix) : "—" }),
-        el("td", { text: c ? qualityText(c) : "unavailable" })));
+      box.appendChild(el("div", { class: "live-call" },
+        el("div", { class: "row" }, el("span", { class: "k", text: "Line" }), el("span", { text: r.line.id })),
+        el("div", { class: "row" }, el("span", { class: "k", text: "Direction" }), el("span", { text: c ? c.direction + (c.held ? " · held" : "") : "—" })),
+        el("div", { class: "row" }, el("span", { class: "k", text: "Remote" }), el("span", { class: "mono", text: c ? c.remote : "details unavailable" })),
+        el("div", { class: "row" }, el("span", { class: "k", text: "Running" }), el("span", { text: c ? fmtDuration(Date.now() / 1000 - c.started_at_unix) : "—" })),
+        el("div", { class: "row" }, el("span", { class: "k", text: "Quality" }), el("span", { class: "small muted", text: c ? qualityText(c) : "unavailable" }))));
     });
-    box.appendChild(el("div", { class: "table-wrap" }, el("table", null,
-      el("thead", null, el("tr", null, ["Line", "Direction", "Remote", "Running", "Quality"].map(function (h) { return el("th", { text: h }); }))),
-      tbody)));
     return box;
   }
 
@@ -1147,12 +1171,29 @@
       to.addEventListener("change", function () { state.page = 1; loadLog(); });
 
       container.appendChild(el("h1", { text: "Calls" }));
-      container.appendChild(summary);
-      container.appendChild(el("h2", { text: "In progress" }));
-      container.appendChild(live);
+      container.appendChild(el("div", { class: "calls-top" },
+        el("div", { class: "calls-summary-col" }, summary),
+        el("div", { class: "calls-live-col" }, el("h2", { text: "In progress" }), live)));
       container.appendChild(el("h2", { text: "History" }));
-      container.appendChild(el("div", { class: "filters" }, line, direction, transport, status, from, to));
+      container.appendChild(el("div", { class: "filters calls-filters" },
+        el("div", { class: "filters-row" }, line, direction, transport, status),
+        el("div", { class: "filters-row" }, from, to)));
       container.appendChild(results);
+
+      function dirTotal(w) {
+        return w ? (w.answered + w.missed + w.failed) : 0;
+      }
+
+      function callTile(title, counts, inbound, outbound) {
+        return el("div", { class: "panel tile" },
+          el("div", { class: "k muted small", text: title }),
+          el("div", { class: "sub-counts" },
+            el("div", { class: "sub-count" }, el("span", { class: "sub-k", text: "Received" }), el("div", { class: "big", text: String(dirTotal(inbound)) })),
+            el("div", { class: "sub-count" }, el("span", { class: "sub-k", text: "Dialled" }), el("div", { class: "big", text: String(dirTotal(outbound)) }))),
+          el("div", { class: "split", text:
+            counts.answered + " answered · " + counts.missed + " missed · " + counts.failed + " failed" }),
+          el("div", { class: "split", text: "Average answered: " + (counts.avg_answered_seconds === null ? "—" : fmtDuration(counts.avg_answered_seconds)) }));
+      }
 
       function loadSummary() {
         // "Today" is this browser's day, like every time the UI shows.
@@ -1160,14 +1201,9 @@
         midnight.setHours(0, 0, 0, 0);
         api("/api/calls/summary?since=" + encodeURIComponent(midnight.toISOString())).then(function (s) {
           clear(summary);
-          var today = tile("Today", s.today);
-          today.appendChild(directionLine("In", s.by_direction.inbound));
-          today.appendChild(directionLine("Out", s.by_direction.outbound));
-          var u = s.by_direction.unknown;
-          if (u && (u.last_7d.answered + u.last_7d.missed + u.last_7d.failed) > 0) {
-            today.appendChild(directionLine("Older", u));
-          }
-          summary.appendChild(el("div", { class: "tiles" }, today, tile("Last 7 days", s.last_7d)));
+          var today = callTile("Today", s.today, s.by_direction.inbound.today, s.by_direction.outbound.today);
+          var week = callTile("Last 7 days", s.last_7d, s.by_direction.inbound.last_7d, s.by_direction.outbound.last_7d);
+          summary.appendChild(el("div", { class: "tiles calls-tiles" }, today, week));
         }).catch(function (err) { errorBanner(summary, err); });
       }
 
