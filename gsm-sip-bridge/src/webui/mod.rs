@@ -33,7 +33,8 @@ const APP_JS: &str = include_str!("assets/app.js");
 const STYLE_CSS: &str = include_str!("assets/style.css");
 const FAVICON_SVG: &str = include_str!("assets/favicon.svg");
 
-const CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
+const CSP_FALLBACK: &str =
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'";
 
 /// What every handler shares. Cheap to clone: it is one `Arc`.
 #[derive(Clone)]
@@ -112,14 +113,84 @@ async fn favicon_svg() -> Response {
     asset("image/svg+xml", FAVICON_SVG)
 }
 
+/// The LuCI page embeds this UI in an iframe on the same host, over the
+/// router's normal HTTP/HTTPS port rather than the bridge's port. Allowing
+/// exactly the request's own host on any port lets that embed work without
+/// opening the page to clickjacking from arbitrary sites.
+fn host_without_port(host_header: &str) -> Option<&str> {
+    let host = host_header.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let end = host.len();
+    if host.starts_with('[') {
+        let close = host.find(']')?;
+        let ipv6 = &host[1..close];
+        if ipv6.is_empty()
+            || !ipv6
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+        {
+            return None;
+        }
+        let rest = &host[close + 1..];
+        if !rest.is_empty()
+            && (rest.len() < 2
+                || !rest.starts_with(':')
+                || !rest[1..].bytes().all(|b| b.is_ascii_digit()))
+        {
+            return None;
+        }
+        end = close + 1;
+    } else if let Some(colon) = host.find(':') {
+        let port = &host[colon + 1..];
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        end = colon;
+    }
+    let host = &host[..end];
+    if host.is_empty() {
+        return None;
+    }
+    let allowed = host.bytes().all(|b| {
+        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
+    });
+    if !allowed || (!host.starts_with('[') && host.contains(':')) {
+        return None;
+    }
+    Some(host)
+}
+
+fn content_security_policy(ancestor_host: Option<&str>) -> String {
+    let mut policy = String::from(
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'self'",
+    );
+    if let Some(host) = ancestor_host {
+        policy.push_str(" http://");
+        policy.push_str(host);
+        policy.push_str(":* https://");
+        policy.push_str(host);
+        policy.push_str(":*");
+    }
+    policy
+}
+
 /// Adds the headers every response carries (contracts/http-api.md).
 async fn security_headers(request: Request, next: Next) -> Response {
     let is_api = request.uri().path().starts_with("/api/");
+    let ancestor_host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .and_then(host_without_port);
+    let csp = content_security_policy(ancestor_host);
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CSP),
+        HeaderValue::from_str(&csp)
+            .unwrap_or_else(|_| HeaderValue::from_static(CSP_FALLBACK)),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
@@ -212,5 +283,25 @@ mod tests {
         assert_eq!(bracket("::1"), "[::1]");
         let addr: SocketAddr = format!("{}:{}", bracket("::"), 8080).parse().unwrap();
         assert_eq!(addr.port(), 8080);
+    }
+
+    #[test]
+    fn frame_ancestors_allow_the_same_host_on_the_luci_port() {
+        assert_eq!(host_without_port("10.110.120.1:8088"), Some("10.110.120.1"));
+        assert_eq!(
+            host_without_port("JIDU6911-Router.lan"),
+            Some("JIDU6911-Router.lan")
+        );
+        assert_eq!(host_without_port("[::1]:8088"), Some("[::1]"));
+        assert_eq!(host_without_port("[2001:db8::1]"), Some("[2001:db8::1]"));
+        assert_eq!(host_without_port("bad host"), None);
+        assert_eq!(host_without_port("example.com:notaport"), None);
+        assert_eq!(host_without_port("[not-ipv6]:8088"), None);
+        assert_eq!(host_without_port("example.com:"), None);
+        assert_eq!(
+            content_security_policy(Some("10.110.120.1")),
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'self' http://10.110.120.1:* https://10.110.120.1:*"
+        );
+        assert!(content_security_policy(None).ends_with("frame-ancestors 'self'"));
     }
 }

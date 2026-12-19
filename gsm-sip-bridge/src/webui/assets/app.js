@@ -6,6 +6,43 @@
 
   var app = document.getElementById("app");
 
+  // Theme: an explicit ?theme=dark|light from the embedding LuCI page wins;
+  // otherwise a remembered choice, otherwise the system colour scheme.
+  var THEME_KEY = "gsm-sip-bridge-theme";
+  function initTheme() {
+    var choice = null;
+    try {
+      var query = window.location.search.match(/[?&]theme=(dark|light)(?:&|$)/);
+      if (query) {
+        choice = query[1];
+        window.localStorage.setItem(THEME_KEY, choice);
+      } else {
+        var stored = window.localStorage.getItem(THEME_KEY);
+        if (stored === "dark" || stored === "light") choice = stored;
+      }
+    } catch (e) { /* storage or URL parsing may be blocked */ }
+    if (choice) document.documentElement.setAttribute("data-theme", choice);
+  }
+  function toggleTheme() {
+    var root = document.documentElement;
+    var current = root.getAttribute("data-theme");
+    if (!current) {
+      current = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+    }
+    var next = current === "dark" ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { window.localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+  }
+  function themeToggle() {
+    return el("button", {
+      class: "btn link theme-toggle", type: "button", text: "Theme",
+      title: "Switch light / dark appearance", "aria-label": "Switch light / dark appearance",
+      onclick: toggleTheme
+    });
+  }
+  initTheme();
+  if (window.self !== window.top) document.documentElement.classList.add("embed");
+
   // ---------------------------------------------------------------- DOM --
 
   // el("div", {class: "x", onclick: fn, title: "t"}, child, "text", [more]...)
@@ -127,14 +164,22 @@
   var NAV = [
     ["overview", "Overview"],
     ["calls", "Calls"],
-    ["sms-inbox", "SMS Inbox"],
-    ["sms-outbox", "SMS Outbox"],
+    ["sms", "SMS"],
     ["events", "Events"],
     ["config", "Config"]
   ];
 
+  function smsRouteTab() {
+    var raw = (window.location.hash || "#/overview").replace(/^#\//, "").split("?")[0];
+    if (raw === "sms-inbox" || raw === "sms/received") return "received";
+    if (raw === "sms-outbox" || raw === "sms/sent") return "sent";
+    return "all";
+  }
+
   function route() {
     var name = (window.location.hash || "#/overview").replace(/^#\//, "").split("?")[0];
+    if (name === "sms" || name === "sms/all" || name === "sms/received" || name === "sms/sent" ||
+        name === "sms-inbox" || name === "sms-outbox") return "sms";
     return pages[name] ? name : "overview";
   }
 
@@ -173,10 +218,14 @@
       el("div", { class: "shell" },
         el("header", { class: "topbar" },
           el("span", { class: "brand" },
-            el("img", { class: "brand-logo", src: "/favicon.svg", alt: "", width: 24, height: 24 }),
-            "Bridge"),
+            el("span", { class: "brand-mark" },
+              el("img", { class: "brand-logo", src: "/favicon.svg", alt: "", width: 24, height: 24 })),
+            el("span", { class: "brand-text" },
+              el("span", { class: "brand-name", text: "Bridge" }),
+              el("span", { class: "brand-sub", text: "Calls & SMS" }))),
           navEl,
-          el("button", { class: "btn link", type: "button", text: "Log out", onclick: logout })),
+          themeToggle(),
+          el("button", { class: "btn link logout", type: "button", text: "Log out", onclick: logout })),
         mainEl));
     window.addEventListener("hashchange", show);
     document.addEventListener("visibilitychange", tick);
@@ -197,10 +246,15 @@
     var input = el("input", { type: "password", name: "password", autocomplete: "current-password", required: true, autofocus: true });
     var button = el("button", { class: "btn primary", type: "submit", text: "Sign in" });
     var form = el("form", { class: "login" },
-      el("h1", null,
-        el("img", { class: "login-logo", src: "/favicon.svg", alt: "", width: 36, height: 36 }),
-        "Bridge"),
-      el("label", { class: "muted small" }, "Password", input),
+      el("div", { class: "login-head" },
+        el("span", { class: "login-mark" },
+          el("img", { class: "login-logo", src: "/favicon.svg", alt: "", width: 30, height: 30 })),
+        el("div", null,
+          el("h1", { text: "Bridge" }),
+          el("p", { class: "login-sub", text: "Calls & SMS" }))),
+      el("label", { class: "field" },
+        el("span", { class: "field-label", text: "Password" }),
+        input),
       error,
       button);
 
@@ -417,9 +471,10 @@
     });
   }
 
-  // One form per line, kept across the overview's periodic redraws so a
-  // half-typed message and the last result survive them.
-  function smsForm(line, forms) {
+  // One form per line, kept in memory so a half-typed message and the last
+  // result survive tab/page reloads. `bare` drops the inner heading and
+  // card chrome when the form sits inside the SMS page's Send SMS section.
+  function smsForm(line, forms, bare) {
     if (forms[line.id]) return forms[line.id];
     var to = el("input", { type: "tel", name: "to", placeholder: "Number, e.g. +919000000000",
       autocomplete: "off", required: true, "aria-label": "Recipient number" });
@@ -440,8 +495,8 @@
     }
     text.addEventListener("input", updateCounter);
 
-    var form = el("form", { class: "send-sms" },
-      el("div", { class: "k small", text: "Send SMS" }),
+    var form = el("form", { class: "send-sms" + (bare ? " bare" : "") },
+      bare ? null : el("div", { class: "k small", text: "Send SMS" }),
       to, text,
       el("div", { class: "send-row" }, counter, button),
       status);
@@ -459,7 +514,7 @@
             status.className = "form-status small ok";
             status.textContent = "Queued as #" + (r.body && r.body.id) + ", " + parts + " SMS" +
               (parts === 1 ? "" : " parts") +
-              ". The line keeps resending until the network confirms every part; SMS Outbox shows how it ends.";
+              ". The line keeps resending until the network confirms every part; the Sent tab shows how it ends.";
             text.value = "";
             updateCounter();
           } else {
@@ -479,7 +534,7 @@
     return form;
   }
 
-  function lineCard(line, revealed, rerender, forms, smsEnabled) {
+  function lineCard(line, revealed, rerender) {
     var number = line.msisdn;
     var shown = revealed[line.id] ? number : maskNumber(number);
     var numberEl = el("span", null, shown || "—");
@@ -542,11 +597,6 @@
       body.push(el("div", { class: "row small muted" }, el("span", { class: "k", text: "Last report" }),
         el("span", { text: fmtDuration(line.last_report_age_seconds) + " ago" })));
     }
-    // SMS can be sent over IMS only, so only VoWiFi and VoLTE lines get the box,
-    // and none at all while SMS is switched off ([sms].enabled = false).
-    if (smsEnabled && (line.transport === "vowifi" || line.transport === "volte")) {
-      body.push(smsForm(line, forms));
-    }
     return el("article", { class: "panel card health-" + line.health }, body);
   }
 
@@ -560,9 +610,7 @@
       var alerts = el("div");
       var cards = el("div", { class: "cards" });
       var revealed = {};
-      var forms = {};
       var last = null;
-      var cardsDeferred = false;
 
       container.appendChild(el("h1", { text: "Lines" }));
       container.appendChild(header);
@@ -591,32 +639,12 @@
           alerts.appendChild(el("div", { class: "banner bad" }, "Active alerts", list));
         }
 
-        // Rebuilding the cards would take the focus out of a send box someone
-        // is typing in; wait until they leave it (see the focusout below).
-        if (typing()) {
-          cardsDeferred = true;
-          return;
-        }
-        cardsDeferred = false;
         clear(cards);
         if (!data.lines.length) {
           cards.appendChild(el("div", { class: "empty" }, "No lines yet. Cards appear once a modem or an agent reports in."));
         }
-        var smsEnabled = !!(data.bridge && data.bridge.sms_enabled);
-        data.lines.forEach(function (line) { cards.appendChild(lineCard(line, revealed, function () { draw(last); }, forms, smsEnabled)); });
+        data.lines.forEach(function (line) { cards.appendChild(lineCard(line, revealed, function () { draw(last); })); });
       }
-
-      function typing() {
-        var active = document.activeElement;
-        return !!(active && cards.contains(active) && active.closest && active.closest(".send-sms"));
-      }
-
-      cards.addEventListener("focusout", function () {
-        // The next element has focus only after this event; check then.
-        window.setTimeout(function () {
-          if (cardsDeferred && last && !typing()) draw(last);
-        }, 0);
-      });
 
       var timer = window.setInterval(function () {
         Array.prototype.forEach.call(container.querySelectorAll("[data-countdown]"), function (node) {
@@ -807,63 +835,232 @@
     return el("article", { class: "panel sms" + (m.send_status === "failed" ? " failed" : "") }, parts);
   }
 
-  // The inbox and the outbox are the same page over different lists.
-  function smsListPage(opts) {
+  var SMS_PAGE_SIZE = 20;
+  var SMS_TABS = [["all", "All"], ["received", "Received"], ["sent", "Sent"]];
+
+  function smsCountTile(label) {
+    var value = el("div", { class: "big", text: "—" });
+    var note = el("div", { class: "split", text: "All lines" });
     return {
-      mount: function (container) {
-        var state = { page: 1 };
-        var results = el("div");
-        var line = lineSelect(function () { state.page = 1; load(); });
-        var search = el("input", { type: "search", placeholder: opts.placeholder, "aria-label": "Search" });
-        search.addEventListener("input", debounce(function () { state.page = 1; load(); }, 300));
-
-        container.appendChild(el("h1", { text: opts.title }));
-        container.appendChild(el("div", { class: "filters" }, line, search));
-        container.appendChild(results);
-
-        var seq = 0;
-        function load() {
-          var mine = ++seq;
-          api(opts.endpoint + query({ line: line.value, q: search.value, page: state.page })).then(function (data) {
-            if (mine !== seq) return;
-            if (pastTheEnd(state, data)) { load(); return; }
-            clear(results);
-            if (!data.items.length) {
-              results.appendChild(el("div", { class: "empty", text: "No messages match." }));
-              return;
-            }
-            var list = el("div", { class: "sms-list" });
-            data.items.forEach(function (m) { list.appendChild(opts.card(m)); });
-            results.appendChild(list);
-            results.appendChild(pager(data, function (p) { state.page = p; load(); }));
-          }).catch(function (err) { if (mine === seq) errorBanner(results, err); });
-        }
-
-        return {
-          refresh: function () {
-            // Leave the list alone while it is being read or copied from.
-            var selecting = window.getSelection && !window.getSelection().isCollapsed;
-            if (state.page === 1 && !selecting && document.activeElement !== search) load();
-            else if (!results.firstChild) load();
-          }
-        };
-      }
+      node: el("div", { class: "panel tile" },
+        el("div", { class: "k muted small", text: label }), value, note),
+      value: value,
+      note: note
     };
   }
 
-  pages["sms-inbox"] = smsListPage({
-    title: "SMS Inbox",
-    endpoint: "/api/sms",
-    placeholder: "Search sender or text",
-    card: smsCard
-  });
+  // A combined "All" page needs the newest `needed` rows from each list.
+  // One request per list while that fits in the API's 200-row page cap;
+  // deeper pages fetch enough 200-row pages from each side to cover it.
+  function smsFetchPrefix(endpoint, filter, needed) {
+    var perPage = needed <= 200 ? needed : 200;
+    var pagesNeeded = perPage === 200 ? Math.ceil(needed / 200) : 1;
+    var requests = [];
+    for (var p = 1; p <= pagesNeeded; p++) {
+      requests.push(api(endpoint + query({
+        line: filter.line, q: filter.q, page: p, per_page: perPage
+      })));
+    }
+    return Promise.all(requests).then(function (parts) {
+      var items = [];
+      parts.forEach(function (part) { items = items.concat(part.items); });
+      return { items: items, total: parts[0] ? parts[0].total : 0 };
+    });
+  }
 
-  pages["sms-outbox"] = smsListPage({
-    title: "SMS Outbox",
-    endpoint: "/api/sms/outbox",
-    placeholder: "Search recipient or text",
-    card: outboxCard
-  });
+  pages.sms = {
+    mount: function (container) {
+      var state = { page: 1, tab: smsRouteTab() };
+      var results = el("div");
+      var summary = el("div", { class: "tiles sms-tiles" });
+      var receivedTile = smsCountTile("Received");
+      var sentTile = smsCountTile("Sent");
+      summary.appendChild(receivedTile.node);
+      summary.appendChild(sentTile.node);
+
+      var tabs = el("div", { class: "sms-tabs", role: "tablist", "aria-label": "SMS sections" });
+      var tabButtons = {};
+      SMS_TABS.forEach(function (entry) {
+        var button = el("button", {
+          class: "tab", type: "button", role: "tab", "data-tab": entry[0], text: entry[1],
+          onclick: function () {
+            if (state.tab === entry[0]) return;
+            state.tab = entry[0];
+            state.page = 1;
+            syncTabs();
+            load();
+          }
+        });
+        tabButtons[entry[0]] = button;
+        tabs.appendChild(button);
+      });
+
+      function syncTabs() {
+        SMS_TABS.forEach(function (entry) {
+          tabButtons[entry[0]].setAttribute("aria-selected", entry[0] === state.tab ? "true" : "false");
+        });
+      }
+      syncTabs();
+
+      var line = lineSelect(function () { state.page = 1; loadCounts(); load(); });
+      var search = el("input", { type: "search", placeholder: "Search sender, recipient or text", "aria-label": "Search SMS" });
+      search.addEventListener("input", debounce(function () { state.page = 1; load(); }, 300));
+
+      container.appendChild(el("h1", { text: "SMS" }));
+      container.appendChild(summary);
+      container.appendChild(tabs);
+      container.appendChild(el("div", { class: "filters" }, line, search));
+      container.appendChild(results);
+      container.appendChild(el("h2", { text: "Send SMS" }));
+      var compose = el("div", { class: "panel compose" });
+      container.appendChild(compose);
+
+      var countSeq = 0;
+      function loadCounts() {
+        var mine = ++countSeq;
+        var scope = line.value || "All lines";
+        receivedTile.note.textContent = scope;
+        sentTile.note.textContent = scope;
+        Promise.all([
+          api("/api/sms" + query({ line: line.value, per_page: 1 })),
+          api("/api/sms/outbox" + query({ line: line.value, per_page: 1 }))
+        ]).then(function (answers) {
+          if (mine !== countSeq) return;
+          receivedTile.value.textContent = String(answers[0].total);
+          sentTile.value.textContent = String(answers[1].total);
+        }).catch(function () {
+          if (mine !== countSeq) return;
+          receivedTile.value.textContent = "—";
+          sentTile.value.textContent = "—";
+        });
+      }
+
+      var composeLoaded = false;
+      var composeSeq = 0;
+      var forms = {};
+      function loadCompose() {
+        if (composeLoaded) return;
+        var mine = ++composeSeq;
+        api("/api/overview").then(function (data) {
+          if (mine !== composeSeq) return;
+          var enabled = !!(data.bridge && data.bridge.sms_enabled);
+          var sendLines = data.lines.filter(function (l) {
+            return l.transport === "vowifi" || l.transport === "volte";
+          });
+          clear(compose);
+          if (!enabled) {
+            composeLoaded = true;
+            compose.appendChild(el("div", { class: "empty compact", text: "SMS is switched off on this bridge ([sms].enabled = false)." }));
+            return;
+          }
+          if (!sendLines.length) {
+            composeLoaded = true;
+            compose.appendChild(el("div", { class: "empty compact", text: "No VoWiFi or VoLTE line is available to send SMS." }));
+            return;
+          }
+          var byId = {};
+          sendLines.forEach(function (l) { byId[l.id] = l; });
+          var select = el("select", { "aria-label": "Send from line" },
+            sendLines.map(function (l) {
+              return el("option", { value: l.id, text: l.id + " · " + (TRANSPORT[l.transport] || l.transport) });
+            }));
+          var formSlot = el("div", { class: "compose-form" });
+          function showLine(id) {
+            var chosen = byId[id] || sendLines[0];
+            clear(formSlot);
+            formSlot.appendChild(smsForm(chosen, forms, true));
+          }
+          select.addEventListener("change", function () { showLine(select.value); });
+          showLine(sendLines[0].id);
+          compose.appendChild(el("div", { class: "compose-grid" },
+            el("label", { class: "field" },
+              el("span", { class: "field-label", text: "Send from" }),
+              select),
+            formSlot));
+          composeLoaded = true;
+        }).catch(function (err) {
+          if (mine !== composeSeq) return;
+          if (!compose.firstChild) errorBanner(compose, err);
+        });
+      }
+
+      function renderEntries(entries, data) {
+        clear(results);
+        if (!entries.length) {
+          results.appendChild(el("div", { class: "empty", text:
+            line.value || search.value ? "No messages match." : "No messages yet." }));
+          return;
+        }
+        var list = el("div", { class: "sms-list" });
+        entries.forEach(function (entry) {
+          list.appendChild(entry.kind === "sent" ? outboxCard(entry.row) : smsCard(entry.row));
+        });
+        results.appendChild(list);
+        results.appendChild(pager(data, function (p) { state.page = p; load(); }));
+      }
+
+      var seq = 0;
+      function load() {
+        var mine = ++seq;
+        if (state.tab === "received" || state.tab === "sent") {
+          var received = state.tab === "received";
+          var endpoint = received ? "/api/sms" : "/api/sms/outbox";
+          api(endpoint + query({ line: line.value, q: search.value, page: state.page, per_page: SMS_PAGE_SIZE }))
+            .then(function (data) {
+              if (mine !== seq) return;
+              if (pastTheEnd(state, data)) { load(); return; }
+              renderEntries(data.items.map(function (row) {
+                return { kind: received ? "received" : "sent", row: row };
+              }), data);
+            }).catch(function (err) { if (mine === seq) errorBanner(results, err); });
+          return;
+        }
+        var needed = state.page * SMS_PAGE_SIZE;
+        var filter = { line: line.value, q: search.value };
+        Promise.all([
+          smsFetchPrefix("/api/sms", filter, needed),
+          smsFetchPrefix("/api/sms/outbox", filter, needed)
+        ]).then(function (answers) {
+          if (mine !== seq) return;
+          var merged = [];
+          answers[0].items.forEach(function (row) {
+            merged.push({ kind: "received", at: row.received_at, id: row.id, row: row });
+          });
+          answers[1].items.forEach(function (row) {
+            merged.push({ kind: "sent", at: row.created_at, id: row.id, row: row });
+          });
+          merged.sort(function (a, b) {
+            var ta = Date.parse(a.at) || 0;
+            var tb = Date.parse(b.at) || 0;
+            if (tb !== ta) return tb - ta;
+            if (a.kind !== b.kind) return a.kind === "sent" ? -1 : 1;
+            return b.id - a.id;
+          });
+          var start = (state.page - 1) * SMS_PAGE_SIZE;
+          var slice = merged.slice(start, start + SMS_PAGE_SIZE);
+          var pageInfo = {
+            items: slice,
+            total: answers[0].total + answers[1].total,
+            page: state.page,
+            per_page: SMS_PAGE_SIZE
+          };
+          if (pastTheEnd(state, pageInfo)) { load(); return; }
+          renderEntries(slice, pageInfo);
+        }).catch(function (err) { if (mine === seq) errorBanner(results, err); });
+      }
+
+      return {
+        refresh: function () {
+          loadCounts();
+          loadCompose();
+          // Leave the list alone while it is being read or copied from.
+          var selecting = window.getSelection && !window.getSelection().isCollapsed;
+          if (state.page === 1 && !selecting && document.activeElement !== search) load();
+          else if (!results.firstChild) load();
+        }
+      };
+    }
+  };
 
   // -------------------------------------------------------------- calls --
 
@@ -1123,41 +1320,223 @@
 
   function scalarText(v) {
     if (Array.isArray(v)) return "[" + v.map(scalarText).join(", ") + "]";
+    if (v !== null && typeof v === "object") return JSON.stringify(v);
     return typeof v === "string" ? v : JSON.stringify(v);
   }
 
-  // One table: its scalar keys as rows, its sub-tables as nested sections.
-  function configTable(table, open) {
-    var kv = el("div", { class: "kv" });
+  var CFG_TONES = 6;
+
+  function cfgIsTables(value) {
+    return Array.isArray(value) && value.length > 0 && value.every(isPlainObject);
+  }
+  function cfgIsSecret(value) { return value === "[REDACTED]"; }
+  function cfgIsEnv(value) { return typeof value === "string" && value.indexOf("env:") === 0; }
+  function cfgHasSecret(value) {
+    return Array.isArray(value) && value.some(cfgIsSecret);
+  }
+
+  function cfgCounts(table) {
+    var counts = { rows: 0, nested: 0, redacted: 0 };
+    Object.keys(table).forEach(function (key) {
+      var value = table[key];
+      if (isPlainObject(value)) {
+        counts.nested += 1;
+        var inner = cfgCounts(value);
+        counts.rows += inner.rows;
+        counts.nested += inner.nested;
+        counts.redacted += inner.redacted;
+      } else if (cfgIsTables(value)) {
+        counts.nested += value.length;
+        value.forEach(function (entry) {
+          var sub = cfgCounts(entry);
+          counts.rows += sub.rows;
+          counts.nested += sub.nested;
+          counts.redacted += sub.redacted;
+        });
+      } else {
+        counts.rows += 1;
+        if (cfgIsSecret(value)) counts.redacted += 1;
+        else if (cfgHasSecret(value)) counts.redacted += value.filter(cfgIsSecret).length;
+      }
+    });
+    return counts;
+  }
+
+  function cfgSummary(counts) {
+    var parts = [counts.rows + (counts.rows === 1 ? " setting" : " settings")];
+    if (counts.nested) parts.push(counts.nested + (counts.nested === 1 ? " group" : " groups"));
+    if (counts.redacted) parts.push(counts.redacted + " redacted");
+    return parts.join(" · ");
+  }
+
+  function cfgChip(value) {
+    if (cfgIsSecret(value)) return el("span", { class: "cfg-chip secret", text: "•••••• [REDACTED]" });
+    if (cfgIsEnv(value)) return el("span", { class: "cfg-chip ref", text: value });
+    if (value !== null && typeof value === "object") return el("span", { class: "cfg-chip", text: JSON.stringify(value) });
+    return el("span", { class: "cfg-chip", text: typeof value === "boolean" ? (value ? "true" : "false") : String(value) });
+  }
+
+  function cfgInput(value) {
+    var text = scalarText(value);
+    return el("input", {
+      type: "text", class: "cfg-input", value: text, readonly: true,
+      spellcheck: "false", "aria-label": "Read-only value", title: text
+    });
+  }
+
+  // Values render as the controls an operator would edit if writes existed:
+  // text boxes for scalars, switches for booleans, chips for lists. The bridge
+  // only serves a startup snapshot and has no config write endpoint, so every
+  // control is locked and shows the value actually loaded.
+  function cfgValueNode(value) {
+    if (Array.isArray(value) && !cfgIsTables(value)) {
+      if (!value.length) return el("span", { class: "muted small", text: "(empty list)" });
+      var chips = el("div", { class: "cfg-chips" });
+      value.forEach(function (item) { chips.appendChild(cfgChip(item)); });
+      return chips;
+    }
+    if (typeof value === "boolean") {
+      return el("button", {
+        type: "button", class: "cfg-switch" + (value ? " on" : ""), role: "switch",
+        "aria-checked": value ? "true" : "false", disabled: true,
+        title: "Read-only snapshot — reflects config.toml as loaded at startup"
+      }, el("span", { class: "cfg-track", "aria-hidden": "true" }, el("span", { class: "cfg-thumb" })),
+        el("span", { class: "cfg-switch-label", text: value ? "On" : "Off" }));
+    }
+    if (cfgIsSecret(value)) {
+      return el("span", { class: "cfg-secret-pill", title: "Secret value redacted by the bridge" },
+        el("span", { class: "cfg-dots", text: "••••••••" }),
+        el("span", { class: "cfg-secret-tag", text: "[REDACTED]" }));
+    }
+    if (cfgIsEnv(value)) {
+      return el("span", { class: "cfg-env" },
+        el("span", { class: "cfg-env-tag", text: "ENV" }),
+        el("code", { class: "cfg-env-name", text: value.slice(4) }),
+        el("span", { class: "cfg-env-note", text: "from environment" }));
+    }
+    if (typeof value === "string" && value.length > 26) {
+      return el("code", { class: "cfg-long-value", text: value, title: value });
+    }
+    return cfgInput(value);
+  }
+
+  function cfgKind(value) {
+    if (cfgIsSecret(value)) return ["secret", "secret"];
+    if (cfgIsEnv(value)) return ["ref", "env ref"];
+    if (typeof value === "boolean") return ["bool", "toggle"];
+    if (typeof value === "number") return ["num", "number"];
+    if (Array.isArray(value)) return [cfgHasSecret(value) ? "secret" : "list", "list · " + value.length];
+    if (value === null) return ["null", "null"];
+    return ["text", "text"];
+  }
+
+  function cfgRow(key, value) {
+    var kind = cfgKind(value);
+    var tr = el("tr", { class: "cfg-row" },
+      el("td", { class: "cfg-key" }, el("code", { text: key, title: key })),
+      el("td", { class: "cfg-value" }, cfgValueNode(value)),
+      el("td", { class: "cfg-meta-cell" }, el("span", { class: "cfg-tag " + kind[0], text: kind[1] })));
+    tr.setAttribute("data-cfg-text", (key + " " + key.replace(/_/g, " ") + " " + scalarText(value)).toLowerCase());
+    return tr;
+  }
+
+  // One table: scalar keys become rows, sub-tables and arrays of tables become
+  // expanded sub-blocks underneath. Nothing is collapsed.
+  function cfgTableView(table) {
+    var block = el("div", { class: "cfg-table-block" });
+    var scalarKeys = [];
     var nested = [];
     Object.keys(table).forEach(function (key) {
       var value = table[key];
-      var tables = Array.isArray(value) && value.length && value.every(isPlainObject);
-      if (isPlainObject(value) || tables) {
-        nested.push([key, value, tables]);
-      } else {
-        var redacted = value === "[REDACTED]";
-        kv.appendChild(el("div", { class: "row" },
-          el("span", { class: "k", text: key }),
-          el("span", { class: "val" + (redacted ? " redacted" : ""), text: scalarText(value) })));
-      }
+      if (isPlainObject(value)) nested.push({ name: key, table: value });
+      else if (cfgIsTables(value)) {
+        value.forEach(function (entry, i) { nested.push({ name: key + " #" + (i + 1), table: entry }); });
+      } else scalarKeys.push(key);
     });
-    var box = el("div");
-    if (kv.childNodes.length) box.appendChild(kv);
-    nested.forEach(function (n) {
-      if (n[2]) {
-        n[1].forEach(function (entry, i) { box.appendChild(configSection(n[0] + " #" + (i + 1), entry, false)); });
-      } else {
-        box.appendChild(configSection(n[0], n[1], false));
-      }
-    });
-    return box;
+    if (scalarKeys.length) {
+      var tbody = el("tbody");
+      scalarKeys.forEach(function (key) { tbody.appendChild(cfgRow(key, table[key])); });
+      block.appendChild(el("div", { class: "cfg-table-wrap" },
+        el("table", { class: "cfg-table" },
+          el("thead", null, el("tr", null,
+            el("th", { text: "Setting" }),
+            el("th", { text: "Value" }),
+            el("th", { class: "cfg-meta-cell", text: "Type" }))),
+          tbody)));
+    }
+    if (nested.length) {
+      var subs = el("div", { class: "cfg-subs" });
+      nested.forEach(function (n) { subs.appendChild(cfgSubBlock(n.name, n.table)); });
+      block.appendChild(subs);
+    }
+    return block;
   }
 
-  function configSection(name, table, open) {
-    return el("details", { class: "cfg", open: open ? true : null },
-      el("summary", { text: name }),
-      el("div", { class: "kv" }, configTable(table)));
+  function cfgSubBlock(name, table) {
+    return el("div", { class: "cfg-sub" },
+      el("div", { class: "cfg-subhead" },
+        el("span", { class: "cfg-subname", text: name }),
+        el("span", { class: "cfg-submeta", text: cfgSummary(cfgCounts(table)) })),
+      cfgTableView(table));
+  }
+
+  function cfgCard(name, value, index) {
+    var counts;
+    var body;
+    if (isPlainObject(value)) {
+      counts = cfgCounts(value);
+      body = cfgTableView(value);
+    } else {
+      counts = { rows: 0, nested: 0, redacted: 0 };
+      body = el("div", { class: "cfg-subs top" });
+      value.forEach(function (entry, i) {
+        var sub = cfgCounts(entry);
+        counts.rows += sub.rows;
+        counts.nested += 1 + sub.nested;
+        counts.redacted += sub.redacted;
+        body.appendChild(cfgSubBlock(name + " #" + (i + 1), entry));
+      });
+    }
+    var num = index + 1;
+    return el("section", { class: "cfg-card cfg-c" + ((index % CFG_TONES) + 1) },
+      el("header", { class: "cfg-card-head" },
+        el("span", { class: "cfg-num", text: num < 10 ? "0" + num : String(num) }),
+        el("span", { class: "cfg-head-text" },
+          el("span", { class: "cfg-title", text: name }),
+          el("span", { class: "cfg-subtitle", text: cfgSummary(counts) })),
+        el("span", { class: "cfg-lock", text: "read-only" })),
+      el("div", { class: "cfg-card-body" }, body));
+  }
+
+  function cfgApplyFilter(grid, noMatch, search, countLabel) {
+    var q = search.value.trim().toLowerCase();
+    var rows = grid.querySelectorAll(".cfg-row");
+    var visibleRows = 0;
+    Array.prototype.forEach.call(rows, function (row) {
+      var hit = !q || (row.getAttribute("data-cfg-text") || "").indexOf(q) !== -1;
+      row.classList.toggle("cfg-hidden", !hit);
+      if (hit) visibleRows += 1;
+    });
+    // Hide empty blocks deepest-first so outer blocks still see live rows.
+    var subs = Array.prototype.slice.call(grid.querySelectorAll(".cfg-sub")).reverse();
+    subs.forEach(function (sub) {
+      sub.classList.toggle("cfg-hidden", !sub.querySelector(".cfg-row:not(.cfg-hidden)"));
+    });
+    var wraps = Array.prototype.slice.call(grid.querySelectorAll(".cfg-table-wrap")).reverse();
+    wraps.forEach(function (wrap) {
+      wrap.classList.toggle("cfg-hidden", !wrap.querySelector(".cfg-row:not(.cfg-hidden)"));
+    });
+    var cards = grid.querySelectorAll(".cfg-card");
+    var visibleCards = 0;
+    Array.prototype.forEach.call(cards, function (card) {
+      var hit = !!card.querySelector(".cfg-row:not(.cfg-hidden)");
+      card.classList.toggle("cfg-hidden", !hit);
+      if (hit) visibleCards += 1;
+    });
+    noMatch.classList.toggle("cfg-hidden", visibleCards > 0);
+    countLabel.textContent = q
+      ? "Showing " + visibleRows + " of " + rows.length + " settings"
+      : rows.length + " settings in " + cards.length + " sections";
   }
 
   pages.config = {
@@ -1166,15 +1545,58 @@
       container.appendChild(el("h1", { text: "Configuration" }));
       container.appendChild(body);
       api("/api/config").then(function (data) {
-        body.appendChild(el("div", { class: "banner info", text:
-          "As loaded at startup; later edits to the file are not shown. Loaded " + fmtTime(data.loaded_at) + " from " + data.source + "." }));
-        var doc = data.document;
-        Object.keys(doc).forEach(function (name) {
-          if (isPlainObject(doc[name])) body.appendChild(configSection(name, doc[name], false));
-        });
+        var doc = (data && data.document) || {};
+        var sections = [];
         var loose = {};
-        Object.keys(doc).forEach(function (name) { if (!isPlainObject(doc[name])) loose[name] = doc[name]; });
-        if (Object.keys(loose).length) body.appendChild(configSection("(top level)", loose, true));
+        Object.keys(doc).forEach(function (name) {
+          var value = doc[name];
+          if (isPlainObject(value) || cfgIsTables(value)) sections.push({ name: name, value: value });
+          else loose[name] = value;
+        });
+        if (Object.keys(loose).length) sections.push({ name: "(top level)", value: loose });
+
+        var totalRows = 0;
+        sections.forEach(function (s) {
+          if (isPlainObject(s.value)) totalRows += cfgCounts(s.value).rows;
+          else s.value.forEach(function (entry) { totalRows += cfgCounts(entry).rows; });
+        });
+
+        body.appendChild(el("div", { class: "cfg-meta" },
+          el("span", { class: "cfg-pill lock", text: "Read-only snapshot" }),
+          el("span", { class: "cfg-pill" },
+            el("span", { class: "cfg-pill-k", text: "Source" }),
+            el("strong", { class: "mono", text: data.source || "—" })),
+          el("span", { class: "cfg-pill" },
+            el("span", { class: "cfg-pill-k", text: "Loaded" }),
+            el("strong", { text: fmtTime(data.loaded_at) })),
+          el("span", { class: "cfg-pill" },
+            el("span", { class: "cfg-pill-k", text: "Sections" }),
+            el("strong", { text: String(sections.length) })),
+          el("span", { class: "cfg-pill" },
+            el("span", { class: "cfg-pill-k", text: "Settings" }),
+            el("strong", { text: String(totalRows) }))));
+
+        body.appendChild(el("div", { class: "cfg-note" },
+          el("span", { class: "cfg-note-mark", text: "i" }),
+          el("span", { text: "Values reflect config.toml exactly as loaded at startup; later file edits are not shown here and secrets are redacted. Controls are locked read-only because the bridge serves a snapshot — edit config.toml on the router and restart gsm-sip-bridge to change them." })));
+
+        var search = el("input", {
+          type: "search", class: "cfg-search",
+          placeholder: "Filter settings by name or value…",
+          "aria-label": "Filter configuration settings"
+        });
+        var countLabel = el("span", { class: "cfg-count" });
+        body.appendChild(el("div", { class: "cfg-toolbar" }, search, countLabel));
+
+        var grid = el("div", { class: "cfg-grid" });
+        sections.forEach(function (s, i) { grid.appendChild(cfgCard(s.name, s.value, i)); });
+        var noMatch = el("div", { class: "empty cfg-empty cfg-hidden", text: "No configuration settings match your filter." });
+        body.appendChild(grid);
+        body.appendChild(noMatch);
+
+        function apply() { cfgApplyFilter(grid, noMatch, search, countLabel); }
+        search.addEventListener("input", debounce(apply, 100));
+        apply();
       }).catch(function (err) { errorBanner(body, err); });
       return null;
     }

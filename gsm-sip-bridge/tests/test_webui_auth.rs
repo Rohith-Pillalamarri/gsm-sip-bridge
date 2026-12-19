@@ -178,7 +178,7 @@ async fn security_headers_are_on_every_response() {
         let h = response.headers();
         assert_eq!(
             h["content-security-policy"],
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'",
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'self' http://127.0.0.1:* https://127.0.0.1:*",
             "{path}"
         );
         assert_eq!(h["x-content-type-options"], "nosniff", "{path}");

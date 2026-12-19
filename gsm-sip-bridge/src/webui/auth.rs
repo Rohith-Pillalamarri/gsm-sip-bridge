@@ -235,6 +235,14 @@ fn is_public(path: &str, method: &axum::http::Method) -> bool {
 /// Everything not public needs a live session. A browser navigation is sent
 /// to the login page; an API call gets a bare 401 that carries no data
 /// (SC-005).
+fn login_target(query: Option<&str>) -> &'static str {
+    match query {
+        Some(q) if q.split('&').any(|part| part == "theme=dark") => "/login?theme=dark",
+        Some(q) if q.split('&').any(|part| part == "theme=light") => "/login?theme=light",
+        _ => "/login",
+    }
+}
+
 pub async fn require_session(
     State(state): State<WebuiState>,
     request: Request,
@@ -252,7 +260,7 @@ pub async fn require_session(
     if path.starts_with("/api/") {
         json_error(StatusCode::UNAUTHORIZED, "unauthenticated")
     } else {
-        Redirect::to("/login").into_response()
+        Redirect::to(login_target(request.uri().query())).into_response()
     }
 }
 
@@ -262,6 +270,18 @@ mod tests {
 
     fn ip(n: u8) -> IpAddr {
         IpAddr::from([10, 0, 0, n])
+    }
+
+    #[test]
+    fn login_redirect_keeps_a_known_theme_and_nothing_else() {
+        assert_eq!(login_target(None), "/login");
+        assert_eq!(login_target(Some("theme=dark")), "/login?theme=dark");
+        assert_eq!(
+            login_target(Some("foo=1&theme=light&bar=2")),
+            "/login?theme=light"
+        );
+        assert_eq!(login_target(Some("next=https://elsewhere.example")), "/login");
+        assert_eq!(login_target(Some("theme=neon")), "/login");
     }
 
     #[test]
