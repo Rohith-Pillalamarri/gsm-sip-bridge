@@ -24,7 +24,7 @@ jobs:
       - name: Build gsm-sip-bridge for linux/arm64 (musl)
         run: |
           set -euo pipefail
-          docker build --target rust-builder -t gsm-sip-bridge-rust-builder .
+          docker build -f docker/Dockerfile --target rust-builder -t gsm-sip-bridge-rust-builder .
           cid=$(docker create gsm-sip-bridge-rust-builder)
           docker cp "$cid:/app/target/release/gsm-sip-bridge" ./gsm-sip-bridge-aarch64
           docker rm "$cid"
