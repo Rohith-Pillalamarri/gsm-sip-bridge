@@ -280,7 +280,10 @@ mod tests {
             login_target(Some("foo=1&theme=light&bar=2")),
             "/login?theme=light"
         );
-        assert_eq!(login_target(Some("next=https://elsewhere.example")), "/login");
+        assert_eq!(
+            login_target(Some("next=https://elsewhere.example")),
+            "/login"
+        );
         assert_eq!(login_target(Some("theme=neon")), "/login");
     }
 

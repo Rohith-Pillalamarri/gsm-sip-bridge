@@ -122,7 +122,7 @@ fn host_without_port(host_header: &str) -> Option<&str> {
     if host.is_empty() {
         return None;
     }
-    let end = host.len();
+    let mut end = host.len();
     if host.starts_with('[') {
         let close = host.find(']')?;
         let ipv6 = &host[1..close];
@@ -153,9 +153,9 @@ fn host_without_port(host_header: &str) -> Option<&str> {
     if host.is_empty() {
         return None;
     }
-    let allowed = host.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']')
-    });
+    let allowed = host
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'));
     if !allowed || (!host.starts_with('[') && host.contains(':')) {
         return None;
     }
@@ -189,8 +189,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
     let headers = response.headers_mut();
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_str(&csp)
-            .unwrap_or_else(|_| HeaderValue::from_static(CSP_FALLBACK)),
+        HeaderValue::from_str(&csp).unwrap_or_else(|_| HeaderValue::from_static(CSP_FALLBACK)),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
