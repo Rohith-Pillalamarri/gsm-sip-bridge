@@ -1,0 +1,43 @@
+name: Build arm64 bridge binary
+
+# Builds the same Alpine/musl gsm-sip-bridge binary the Docker image ships,
+# on a native arm64 runner, and uploads it as a workflow artifact for scoped
+# router deployment. Manual dispatch works on any branch; pushes to the
+# webui-redesign branch build automatically while the WebUI redesign is in
+# review.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [webui-redesign]
+
+permissions:
+  contents: read
+
+jobs:
+  build-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build gsm-sip-bridge for linux/arm64 (musl)
+        run: |
+          set -euo pipefail
+          docker build --target rust-builder -t gsm-sip-bridge-rust-builder .
+          cid=$(docker create gsm-sip-bridge-rust-builder)
+          docker cp "$cid:/app/target/release/gsm-sip-bridge" ./gsm-sip-bridge-aarch64
+          docker rm "$cid"
+          chmod +x ./gsm-sip-bridge-aarch64
+          file ./gsm-sip-bridge-aarch64 || true
+          sha256sum ./gsm-sip-bridge-aarch64 | tee SHA256SUMS
+
+      - name: Upload arm64 binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: gsm-sip-bridge-aarch64
+          path: |
+            gsm-sip-bridge-aarch64
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
