@@ -90,12 +90,11 @@ fn the_three_assets_stay_small() {
 
 #[test]
 fn the_stylesheet_uses_the_project_palette_and_follows_the_color_scheme() {
-    // Dark mode is a real second palette, not an afterthought.
+    // Dark mode is a real second palette, not an afterthought. The light and
+    // dark themes use the Google multicolor accents from the header pills.
     assert!(STYLE_CSS.contains("prefers-color-scheme: dark"));
-    for colour in [
-        "#001219", "#005f73", "#0a9396", "#94d2bd", "#e9d8a6", "#ee9b00", "#ca6702", "#bb3e03",
-        "#ae2012",
-    ] {
+    assert!(STYLE_CSS.contains(":root[data-theme=\"dark\"]"));
+    for colour in ["#4285f4", "#ea4335", "#fbbc05", "#34a853"] {
         assert!(
             STYLE_CSS.contains(colour),
             "palette colour {colour} is not used"
